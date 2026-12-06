@@ -58,7 +58,7 @@ jobs:
             https://github.com/Nwflower/Reims-Go/releases/download/runtime-6a1f03f/reims-runtime-src-6a1f03f.tar.zst
           curl -fL --retry 3 -o base-runtime.tar.zst \
             https://github.com/Nwflower/Reims-Go/releases/download/runtime-6a1f03f/reims-runtime-win-x64-6a1f03f.tar.zst
-          tar --zstd -xf src.tar.zst
+          MSYS=winsymlinks:native tar --zstd -xf src.tar.zst --exclude='*/.gemini' --exclude='*/.claude' --exclude='*/.agents'
           mkdir -p /c/rb/pkg-root
           tar --zstd -xf base-runtime.tar.zst -C /c/rb/pkg-root
 
