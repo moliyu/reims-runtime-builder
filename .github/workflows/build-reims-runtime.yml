@@ -1,0 +1,222 @@
+name: Build Reims Windows x64 Runtime (6a1f03f + metal2vulkan PR #30)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_id:
+        description: "Custom runtime ID (folder name under runtimes/)"
+        required: true
+        default: "6a1f03f-m2v30"
+      apply_m2v_pr30:
+        description: "Apply steelbrain/metal2vulkan PR #30 (DeclaredSignatureMismatch fix)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Setup MSYS2 CLANG64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            git patch tar zstd curl
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-meson
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-python
+            mingw-w64-clang-x86_64-glib2
+            mingw-w64-clang-x86_64-pixman
+            mingw-w64-clang-x86_64-libslirp
+            mingw-w64-clang-x86_64-gtk3
+            mingw-w64-clang-x86_64-libusb
+            mingw-w64-clang-x86_64-usbredir
+            mingw-w64-clang-x86_64-gnutls
+            mingw-w64-clang-x86_64-dtc
+            mingw-w64-clang-x86_64-zstd
+            mingw-w64-clang-x86_64-libva
+            mingw-w64-clang-x86_64-mesa
+
+      - name: Download runtime-6a1f03f source and base runtime archives
+        run: |
+          set -euo pipefail
+          mkdir -p /c/rb
+          cd /c/rb
+          curl -fL --retry 3 -o src.tar.zst \
+            https://github.com/Nwflower/Reims-Go/releases/download/runtime-6a1f03f/reims-runtime-src-6a1f03f.tar.zst
+          curl -fL --retry 3 -o base-runtime.tar.zst \
+            https://github.com/Nwflower/Reims-Go/releases/download/runtime-6a1f03f/reims-runtime-win-x64-6a1f03f.tar.zst
+          tar --zstd -xf src.tar.zst
+          mkdir -p /c/rb/pkg-root
+          tar --zstd -xf base-runtime.tar.zst -C /c/rb/pkg-root
+
+      - name: Point Cargo.toml to local metal2vulkan and apply PR #30
+        env:
+          APPLY_PR30: ${{ inputs.apply_m2v_pr30 }}
+        run: |
+          set -euo pipefail
+          ROOT=/c/rb/reims-runtime-src-6a1f03f/reims-vgpu-6a1f03f86
+          M2V=/c/rb/reims-runtime-src-6a1f03f/metal2vulkan-1dd4e97
+
+          python3 - "$ROOT/Cargo.toml" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          text = p.read_text(encoding="utf-8")
+          old1 = 'metal2vulkan = { git = "https://github.com/reims-go/metal2vulkan", rev = "1dd4e970c0562c73bd3eba12cd15999bb035e019" }'
+          new1 = 'metal2vulkan = { path = "../metal2vulkan-1dd4e97/crates/metal2vulkan" }'
+          old2 = 'metal2vulkan-runtime = { git = "https://github.com/reims-go/metal2vulkan", rev = "1dd4e970c0562c73bd3eba12cd15999bb035e019" }'
+          new2 = 'metal2vulkan-runtime = { path = "../metal2vulkan-1dd4e97/crates/metal2vulkan-runtime" }'
+          assert old1 in text and old2 in text, "Expected metal2vulkan entries not found in Cargo.toml"
+          text = text.replace(old1, new1, 1).replace(old2, new2, 1)
+          p.write_text(text, encoding="utf-8")
+          PY
+
+          if [[ "$APPLY_PR30" == "true" ]]; then
+            curl -fL --retry 3 -o /c/rb/m2v-pr30.patch \
+              https://github.com/steelbrain/metal2vulkan/pull/30.patch
+            git -C "$M2V" apply \
+              --exclude='*_tests.rs' \
+              --exclude='*tests.rs' \
+              --exclude='crates/metal2vulkan/src/cache/mod.rs' \
+              /c/rb/m2v-pr30.patch
+
+            python3 - "$M2V/crates/metal2vulkan/src/cache/mod.rs" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path(sys.argv[1])
+          text = p.read_text(encoding="utf-8")
+          m = re.search(r'(pub const SEMANTICS_VERSION: u32 = )(\d+)(;)', text)
+          assert m, "SEMANTICS_VERSION not found"
+          bumped = int(m.group(2)) + 1
+          text = text[:m.start()] + f"{m.group(1)}{bumped}{m.group(3)}" + text[m.end():]
+          p.write_text(text, encoding="utf-8")
+          print(f"Bumped SEMANTICS_VERSION to {bumped}")
+          PY
+          fi
+
+      - name: Setup Rust x86_64-pc-windows-gnullvm toolchain and build reims-vgpu
+        run: |
+          set -euo pipefail
+          ROOT=/c/rb/reims-runtime-src-6a1f03f/reims-vgpu-6a1f03f86
+          CARGO_BIN="$(cygpath -u "$USERPROFILE")/.cargo/bin"
+          export PATH="$CARGO_BIN:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-host x86_64-pc-windows-gnullvm
+          fi
+          CHANNEL="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")"
+          export RUSTUP_TOOLCHAIN="${CHANNEL}-x86_64-pc-windows-gnullvm"
+          rustup toolchain install --profile minimal "$RUSTUP_TOOLCHAIN"
+          export CC_x86_64_pc_windows_gnullvm=clang
+          export CXX_x86_64_pc_windows_gnullvm=clang++
+          export AR_x86_64_pc_windows_gnullvm=llvm-ar
+          export CMAKE_GENERATOR_x86_64_pc_windows_gnullvm="MSYS Makefiles"
+
+          cd "$ROOT"
+          CARGO_TARGET_DIR=/c/rb/cargo-target cargo xtask dist --platform vulkan
+          ls -la /c/rb/cargo-target/dist/lib/pkgconfig/reims-vgpu.pc
+          ls -la /c/rb/cargo-target/dist/bin/reims-vgpu-compile.exe
+
+      - name: Build QEMU x86_64 with updated reims-vgpu
+        run: |
+          set -euo pipefail
+          ROOT=/c/rb/reims-runtime-src-6a1f03f/reims-vgpu-6a1f03f86
+          DIST=/c/rb/cargo-target/dist
+          BUILD=/c/rb/qemu-build
+          STAGE=/c/rb/qemu-stage
+          mkdir -p "$BUILD"
+          cd "$BUILD"
+          PKG_CONFIG_PATH="$DIST/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+            "$ROOT/vendor/qemu/configure" \
+            --prefix=/reims-ctl-qemu \
+            --target-list=x86_64-softmmu \
+            --enable-whpx \
+            --disable-sdl \
+            --enable-gtk \
+            --enable-slirp \
+            --enable-libusb \
+            --enable-usb-redir \
+            --enable-gnutls \
+            --disable-guest-agent \
+            --bindir=bin \
+            --enable-reims-vgpu \
+            --disable-docs \
+            --disable-tests \
+            --disable-werror
+          ninja -C "$BUILD"
+          rm -rf "$STAGE"
+          DESTDIR="$(cygpath -w "$STAGE")" ninja -C "$BUILD" install >/dev/null
+
+      - name: Package updated runtime archive
+        env:
+          RUNTIME_ID: ${{ inputs.runtime_id }}
+        run: |
+          set -euo pipefail
+          DIST=/c/rb/cargo-target/dist
+          STAGE=/c/rb/qemu-stage
+          PKG="$(dirname "$(find /c/rb/pkg-root -name manifest.json -print -quit)")"
+          STAGED_BIN="$(dirname "$(find "$STAGE" -path '*/bin/qemu-system-x86_64.exe' -print -quit)")"
+
+          cp -f "$STAGED_BIN/qemu-system-x86_64.exe" "$PKG/qemu/bin/qemu-system-x86_64.exe"
+          cp -f "$DIST/bin/reims-vgpu-compile.exe" "$PKG/qemu/bin/reims-vgpu-compile.exe"
+
+          {
+            for exe in qemu-system-x86_64.exe reims-vgpu-compile.exe; do
+              ldd "$PKG/qemu/bin/$exe" | awk '$3 ~ "^/clang64/" { print $3 }'
+            done
+            for dll in libva libva_win32 vaon12_drv_video; do
+              if [[ -f "/clang64/bin/$dll.dll" ]]; then
+                echo "/clang64/bin/$dll.dll"
+                ldd "/clang64/bin/$dll.dll" | awk '$3 ~ "^/clang64/" { print $3 }'
+              fi
+            done
+          } | sort -u | while read -r dll; do
+            cp -f "$dll" "$PKG/qemu/bin/"
+          done
+
+          PATH= "$PKG/qemu/bin/qemu-system-x86_64.exe" -device help | grep -F 'reims-graphics-pci' >/dev/null
+
+          python3 - "$PKG" "$RUNTIME_ID" <<'PY'
+          import datetime, hashlib, json, pathlib, sys
+          pkg = pathlib.Path(sys.argv[1])
+          rid = sys.argv[2]
+          mpath = pkg / "manifest.json"
+          data = json.loads(mpath.read_text(encoding="utf-8"))
+          data["name"] = f"reims-runtime-win-x64-{rid}"
+          data["commit"] = rid
+          data["built_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+          for rel in list(data.get("sha256", {}).keys()):
+              fp = pkg / rel
+              if fp.is_file():
+                  h = hashlib.sha256()
+                  with fp.open("rb") as f:
+                      for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                          h.update(chunk)
+                  data["sha256"][rel] = h.hexdigest()
+          mpath.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          mkdir -p /c/rb/out
+          OUT="/c/rb/out/reims-runtime-win-x64-${RUNTIME_ID}.tar.zst"
+          tar --zstd -cf "$OUT" -C "$PKG" .
+          (cd /c/rb/out && sha256sum "reims-runtime-win-x64-${RUNTIME_ID}.tar.zst" > SHA256SUMS.txt)
+          ls -lh /c/rb/out
+
+      - name: Upload built runtime artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-runtime-win-x64-${{ inputs.runtime_id }}
+          path: |
+            C:/rb/out/reims-runtime-win-x64-${{ inputs.runtime_id }}.tar.zst
+            C:/rb/out/SHA256SUMS.txt
+          retention-days: 7
