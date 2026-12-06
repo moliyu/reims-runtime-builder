@@ -124,14 +124,14 @@ jobs:
 
           cd "$ROOT"
           CARGO_TARGET_DIR=/c/rb/cargo-target cargo xtask dist --platform vulkan
-          ls -la /c/rb/cargo-target/dist/lib/pkgconfig/reims-vgpu.pc
-          ls -la /c/rb/cargo-target/dist/bin/reims-vgpu-compile.exe
+          ls -la /c/rb/cargo-target/dist-vulkan/lib/pkgconfig/reims-vgpu.pc
+          ls -la /c/rb/cargo-target/dist-vulkan/bin/reims-vgpu-compile.exe
 
       - name: Build QEMU x86_64 with updated reims-vgpu
         run: |
           set -euo pipefail
           ROOT=/c/rb/reims-runtime-src-6a1f03f/reims-vgpu-6a1f03f86
-          DIST=/c/rb/cargo-target/dist
+          DIST=/c/rb/cargo-target/dist-vulkan
           BUILD=/c/rb/qemu-build
           STAGE=/c/rb/qemu-stage
           mkdir -p "$BUILD"
@@ -162,7 +162,7 @@ jobs:
           RUNTIME_ID: ${{ inputs.runtime_id }}
         run: |
           set -euo pipefail
-          DIST=/c/rb/cargo-target/dist
+          DIST=/c/rb/cargo-target/dist-vulkan
           STAGE=/c/rb/qemu-stage
           PKG="$(dirname "$(find /c/rb/pkg-root -name manifest.json -print -quit)")"
           STAGED_BIN="$(dirname "$(find "$STAGE" -path '*/bin/qemu-system-x86_64.exe' -print -quit)")"
