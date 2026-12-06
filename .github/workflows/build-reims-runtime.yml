@@ -6,9 +6,13 @@ on:
       runtime_id:
         description: "Custom runtime ID (folder name under runtimes/)"
         required: true
-        default: "6a1f03f-m2v30"
+        default: "6a1f03f-m2v30-diag"
       apply_m2v_pr30:
         description: "Apply steelbrain/metal2vulkan PR #30 (DeclaredSignatureMismatch fix)"
+        type: boolean
+        default: true
+      log_declared_sig_mismatch:
+        description: "Print unmasked intrinsic name/caller/nargs on DeclaredSignatureMismatch"
         type: boolean
         default: true
 
@@ -65,6 +69,7 @@ jobs:
       - name: Point Cargo.toml to local metal2vulkan and apply PR #30
         env:
           APPLY_PR30: ${{ inputs.apply_m2v_pr30 }}
+          LOG_SIG_MISMATCH: ${{ inputs.log_declared_sig_mismatch }}
         run: |
           set -euo pipefail
           ROOT=/c/rb/reims-runtime-src-6a1f03f/reims-vgpu-6a1f03f86
@@ -102,6 +107,56 @@ jobs:
           text = text[:m.start()] + f"{m.group(1)}{bumped}{m.group(3)}" + text[m.end():]
           p.write_text(text, encoding="utf-8")
           print(f"Bumped SEMANTICS_VERSION to {bumped}")
+          PY
+          fi
+
+          if [[ "$LOG_SIG_MISMATCH" == "true" ]]; then
+            python3 - "$M2V/crates/metal2vulkan-air/src/bitcode/function.rs" "$M2V/crates/metal2vulkan/src/cache/mod.rs" <<'PY'
+          import pathlib, re, sys
+          fn_path = pathlib.Path(sys.argv[1])
+          fn_text = fn_path.read_text(encoding="utf-8")
+          needle = (
+              "                Err(IntrinsicError::SignatureMismatch) => {\n"
+              "                    let kind =\n"
+              "                        InputErrorKind::Intrinsic(IntrinsicError::DeclaredSignatureMismatch {\n"
+              "                            name: self.symbol_name(cx, f),\n"
+              "                        });"
+          )
+          replacement = (
+              "                Err(IntrinsicError::SignatureMismatch) => {\n"
+              "                    let decl_raw = cx\n"
+              "                        .funcs\n"
+              "                        .get(f)\n"
+              "                        .and_then(|d| cx.symbols.get(d.name))\n"
+              "                        .unwrap_or(b\"?\");\n"
+              "                    let caller_raw = cx\n"
+              "                        .funcs\n"
+              "                        .get(self.func)\n"
+              "                        .and_then(|d| cx.symbols.get(d.name))\n"
+              "                        .unwrap_or(b\"?\");\n"
+              "                    eprintln!(\n"
+              "                        \"reims-diag DeclaredSignatureMismatch: intrinsic={} caller={} nargs={}\",\n"
+              "                        String::from_utf8_lossy(decl_raw),\n"
+              "                        String::from_utf8_lossy(caller_raw),\n"
+              "                        args.len(),\n"
+              "                    );\n"
+              "                    let kind =\n"
+              "                        InputErrorKind::Intrinsic(IntrinsicError::DeclaredSignatureMismatch {\n"
+              "                            name: self.symbol_name(cx, f),\n"
+              "                        });"
+          )
+          assert needle in fn_text, "SignatureMismatch arm not found in bitcode/function.rs"
+          fn_path.write_text(fn_text.replace(needle, replacement, 1), encoding="utf-8")
+          print("Patched bitcode/function.rs to log unmasked DeclaredSignatureMismatch")
+
+          cache_path = pathlib.Path(sys.argv[2])
+          cache_text = cache_path.read_text(encoding="utf-8")
+          m = re.search(r'(pub const SEMANTICS_VERSION: u32 = )(\d+)(;)', cache_text)
+          assert m, "SEMANTICS_VERSION not found"
+          bumped = int(m.group(2)) + 1
+          cache_text = cache_text[:m.start()] + f"{m.group(1)}{bumped}{m.group(3)}" + cache_text[m.end():]
+          cache_path.write_text(cache_text, encoding="utf-8")
+          print(f"Bumped SEMANTICS_VERSION to {bumped} for diag build")
           PY
           fi
 
