@@ -134,6 +134,7 @@ jobs:
           DIST=/c/rb/cargo-target/dist-vulkan
           BUILD=/c/rb/qemu-build
           STAGE=/c/rb/qemu-stage
+          git config --global url."https://github.com/qemu/".insteadOf "https://gitlab.com/qemu-project/"
           mkdir -p "$BUILD"
           cd "$BUILD"
           PKG_CONFIG_PATH="$DIST/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
@@ -167,12 +168,9 @@ jobs:
           PKG="$(dirname "$(find /c/rb/pkg-root -name manifest.json -print -quit)")"
           STAGED_BIN="$(dirname "$(find "$STAGE" -path '*/bin/qemu-system-x86_64.exe' -print -quit)")"
 
-          cp -f "$STAGED_BIN/qemu-system-x86_64.exe" "$PKG/qemu/bin/qemu-system-x86_64.exe"
-          cp -f "$DIST/bin/reims-vgpu-compile.exe" "$PKG/qemu/bin/reims-vgpu-compile.exe"
-
           {
-            for exe in qemu-system-x86_64.exe reims-vgpu-compile.exe; do
-              ldd "$PKG/qemu/bin/$exe" | awk '$3 ~ "^/clang64/" { print $3 }'
+            for exe in "$STAGED_BIN/qemu-system-x86_64.exe" "$DIST/bin/reims-vgpu-compile.exe"; do
+              ldd "$exe" | awk '$3 ~ "^/clang64/" { print $3 }'
             done
             for dll in libva libva_win32 vaon12_drv_video; do
               if [[ -f "/clang64/bin/$dll.dll" ]]; then
@@ -184,7 +182,12 @@ jobs:
             cp -f "$dll" "$PKG/qemu/bin/"
           done
 
-          PATH= "$PKG/qemu/bin/qemu-system-x86_64.exe" -device help | grep -F 'reims-graphics-pci' >/dev/null
+          cp -f "$STAGED_BIN/qemu-system-x86_64.exe" "$PKG/qemu/bin/qemu-system-x86_64.exe"
+          cp -f "$DIST/bin/reims-vgpu-compile.exe" "$PKG/qemu/bin/reims-vgpu-compile.exe"
+
+          DEVICES="$(PATH= "$PKG/qemu/bin/qemu-system-x86_64.exe" -device help)"
+          grep -F 'reims-graphics-pci' <<<"$DEVICES"
+          grep -F 'usb-redir' <<<"$DEVICES"
 
           python3 - "$PKG" "$RUNTIME_ID" <<'PY'
           import datetime, hashlib, json, pathlib, sys
