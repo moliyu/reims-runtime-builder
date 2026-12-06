@@ -6,9 +6,13 @@ on:
       runtime_id:
         description: "Custom runtime ID (folder name under runtimes/)"
         required: true
-        default: "6a1f03f-m2v30-diag"
+        default: "6a1f03f-kitty-fix"
       apply_m2v_pr30:
         description: "Apply steelbrain/metal2vulkan PR #30 (DeclaredSignatureMismatch fix)"
+        type: boolean
+        default: true
+      fix_array_size_lod:
+        description: "Allow 2-arg air.get_array_size_texture_* (OpenGL-on-Metal textureSize)"
         type: boolean
         default: true
       log_declared_sig_mismatch:
@@ -69,6 +73,7 @@ jobs:
       - name: Point Cargo.toml to local metal2vulkan and apply PR #30
         env:
           APPLY_PR30: ${{ inputs.apply_m2v_pr30 }}
+          FIX_ARRAY_SIZE_LOD: ${{ inputs.fix_array_size_lod }}
           LOG_SIG_MISMATCH: ${{ inputs.log_declared_sig_mismatch }}
         run: |
           set -euo pipefail
@@ -107,6 +112,57 @@ jobs:
           text = text[:m.start()] + f"{m.group(1)}{bumped}{m.group(3)}" + text[m.end():]
           p.write_text(text, encoding="utf-8")
           print(f"Bumped SEMANTICS_VERSION to {bumped}")
+          PY
+          fi
+
+          if [[ "$FIX_ARRAY_SIZE_LOD" == "true" ]]; then
+            python3 - "$M2V/crates/metal2vulkan-air/src/intrinsics/texture.rs" "$M2V/crates/metal2vulkan/src/cache/mod.rs" <<'PY'
+          import pathlib, re, sys
+          tex_path = pathlib.Path(sys.argv[1])
+          tex_text = tex_path.read_text(encoding="utf-8")
+
+          old_alt = (
+              "        let legacy = match self.op {\n"
+              "            TexOp::Read => true,\n"
+              "            TexOp::Atomic(_) => matches!(self.image.dim, ImageDim::D2 | ImageDim::D3),\n"
+              "            _ => false,\n"
+              "        };"
+          )
+          new_alt = (
+              "        let legacy = match self.op {\n"
+              "            TexOp::Read => true,\n"
+              "            TexOp::Atomic(_) => matches!(self.image.dim, ImageDim::D2 | ImageDim::D3),\n"
+              "            TexOp::Query(Query::ArraySize) => !self.image.ms && self.image.dim != ImageDim::Buffer,\n"
+              "            _ => false,\n"
+              "        };"
+          )
+          assert old_alt in tex_text, "alternative() legacy match not found in texture.rs"
+          tex_text = tex_text.replace(old_alt, new_alt, 1)
+
+          old_layout = (
+              "                let per_level = matches!(q, Query::Width | Query::Height | Query::Depth);\n"
+              "                let levels = !shape.ms && shape.dim != ImageDim::Buffer;\n"
+              "                l.push_if(per_level && levels, R::Lod, i32s);"
+          )
+          new_layout = (
+              "                let per_level = matches!(q, Query::Width | Query::Height | Query::Depth)\n"
+              "                    || (q == Query::ArraySize && self.form == Form::Legacy);\n"
+              "                let levels = !shape.ms && shape.dim != ImageDim::Buffer;\n"
+              "                l.push_if(per_level && levels, R::Lod, i32s);"
+          )
+          assert old_layout in tex_text, "TexOp::Query layout not found in texture.rs"
+          tex_text = tex_text.replace(old_layout, new_layout, 1)
+          tex_path.write_text(tex_text, encoding="utf-8")
+          print("Patched texture.rs to accept 2-arg Query::ArraySize (Form::Legacy with Lod)")
+
+          cache_path = pathlib.Path(sys.argv[2])
+          cache_text = cache_path.read_text(encoding="utf-8")
+          m = re.search(r'(pub const SEMANTICS_VERSION: u32 = )(\d+)(;)', cache_text)
+          assert m, "SEMANTICS_VERSION not found"
+          bumped = int(m.group(2)) + 1
+          cache_text = cache_text[:m.start()] + f"{m.group(1)}{bumped}{m.group(3)}" + cache_text[m.end():]
+          cache_path.write_text(cache_text, encoding="utf-8")
+          print(f"Bumped SEMANTICS_VERSION to {bumped} for array_size fix")
           PY
           fi
 
